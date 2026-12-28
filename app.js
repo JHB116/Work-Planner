@@ -90,8 +90,8 @@ function isRestDay(date) {
 function isHolidayShift(date) { const dk = dateKey(date); return isHoliday(dk) || !!offDays[dk]; }
 // 휴무일/공휴일에 걸린 반복 일정을 어느 방향으로 밀지
 // - 수동휴무(offDays): 지정 시 사용자가 고른 방향('prev'|'next')
-// - 기본 공휴일(HOLIDAYS): 기본은 '이전 영업일'('prev'). 배지에서 '다음'을 고르면 holidayDirs[dk]='next',
-//   '그대로'(공휴일 당일에 유지)를 고르거나 공휴일에 지정했던 휴무일을 해제하면 holidayDirs[dk]='stay'
+// - 기본 공휴일(HOLIDAYS): 기본은 '이전 영업일'('prev'). 할 일별 선택(task.offDirs)이 우선.
+//   holidayDirs[dk]('next'|'stay')는 예전 공휴일 단위 설정 — 새로 만들지 않고 기존 값만 읽음
 // - 그 외(주말): 'next'
 function holidayDirOf(dk) {
   const v = (typeof holidayDirs !== 'undefined') ? holidayDirs[dk] : undefined;
@@ -1032,19 +1032,17 @@ function toggleOffDay(dk) {
     // 해제 — 이 휴무일로 옮겨졌던 할 일 원복 + 반복 일정의 할 일별 방향 삭제
     const prevVal = offDays[dk];
     const snap = JSON.stringify(tasks);
-    const prevHdir = holidayDirs[dk];
     delete offDays[dk];
     const restored = restoreMovedFrom(dk);
     clearOffDirs(dk);
-    // 공휴일 위에 지정했던 휴무일을 해제하면 → 반복 일정도 공휴일 당일로 되돌림('그대로')
+    // 공휴일 위에 지정했던 휴무일을 해제하면 → 반복 일정도 할 일별로 공휴일 당일에 두기('그대로')
     const onHoliday = isHoliday(dk);
-    if (onHoliday) { holidayDirs[dk] = 'stay'; saveHolidayDirs(); }
+    if (onHoliday) collectOffDayItems(dk).forEach(it => { if (it.repeat) { if (!it.task.offDirs) it.task.offDirs = {}; it.task.offDirs[dk] = 'stay'; } });
     saveOffDays(); saveTasks(); render();
     let msg = restored ? `🏖 휴무일 해제 — ${restored}개를 원래 자리로 돌려놨어요` : '🏖 휴무일 해제했어요';
     if (onHoliday) msg += ' (반복 일정도 이 날에 표시)';
     showUndoToast(msg, () => {
       offDays[dk] = prevVal; tasks = JSON.parse(snap);
-      if (onHoliday) { if (prevHdir === undefined) delete holidayDirs[dk]; else holidayDirs[dk] = prevHdir; saveHolidayDirs(); }
       saveOffDays(); saveTasks(); render();
     });
     return;
@@ -2911,9 +2909,7 @@ function buildDayCol(date,dayIdx){
   hdr.appendChild(nw);
   hdr.appendChild(el('div','day-month',{textContent:`${date.getMonth()+1}월`}));
   if(holiday){
-    const _hd = (HOLIDAYS[dk] && !offDays[dk]) ? holidayDirOf(dk) : null;
-    const _dirTag = _hd==='next' ? ' ➡다음' : _hd==='stay' ? ' 📌유지' : '';
-    const hl=el('div','holiday-label',{textContent:(HOLIDAYS[dk]?'🎌 ':'🏖 ')+holiday+_dirTag});
+    const hl=el('div','holiday-label',{textContent:(HOLIDAYS[dk]?'🎌 ':'🏖 ')+holiday});
     if(!READ_ONLY && HOLIDAYS[dk]){   // 공휴일이면 클릭해서 전/후 영업일 방향 선택
       hl.classList.add('clickable');
       hl.title='이 공휴일의 할 일마다 전/후 영업일로 옮길지, 그대로 둘지 선택';
