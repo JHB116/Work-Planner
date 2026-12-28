@@ -90,9 +90,14 @@ function isRestDay(date) {
 function isHolidayShift(date) { const dk = dateKey(date); return isHoliday(dk) || !!offDays[dk]; }
 // 휴무일/공휴일에 걸린 반복 일정을 어느 방향으로 밀지
 // - 수동휴무(offDays): 지정 시 사용자가 고른 방향('prev'|'next')
-// - 기본 공휴일(HOLIDAYS): 기본은 '이전 영업일'('prev'), 사용자가 배지에서 '다음'을 고른 경우만 holidayDirs[dk]='next'
+// - 기본 공휴일(HOLIDAYS): 기본은 '이전 영업일'('prev'). 배지에서 '다음'을 고르면 holidayDirs[dk]='next',
+//   '그대로'(공휴일 당일에 유지)를 고르거나 공휴일에 지정했던 휴무일을 해제하면 holidayDirs[dk]='stay'
 // - 그 외(주말): 'next'
-function holidayDirOf(dk) { return (typeof holidayDirs !== 'undefined' && holidayDirs[dk] === 'next') ? 'next' : 'prev'; }
+function holidayDirOf(dk) {
+  const v = (typeof holidayDirs !== 'undefined') ? holidayDirs[dk] : undefined;
+  return (v === 'next' || v === 'stay') ? v : 'prev';
+}
+function isHolidayStay(dk) { return isHoliday(dk) && !offDays[dk] && holidayDirOf(dk) === 'stay'; }
 function offDayDir(dk) {
   if (offDays[dk]) return offDays[dk] === 'prev' ? 'prev' : 'next';
   if (isHoliday(dk)) return holidayDirOf(dk);
@@ -121,15 +126,17 @@ function restRunDir(dateOrDk) {
   const explicit = run.filter(isExplicitDir).map(offDayDir);
   if (explicit.includes('prev')) return 'prev';
   if (explicit.includes('next')) return 'next';
-  return run.some(isHoliday) ? 'prev' : 'next';
+  return run.some(d => isHoliday(d) && !isHolidayStay(d)) ? 'prev' : 'next';
 }
 // 반복 일정 t의 회차가 휴일 date에 걸렸을 때 이동 방향: 'prev' | 'next' | 'stay'
 // 수동휴무 지정 시 할 일별로 고른 방향(t.offDirs[휴무일])이 있으면 그게 우선, 없으면 구간 방향
 function taskRunDir(t, date) {
+  if (isHolidayStay(dateKey(date))) return 'stay';
   const od = t && t.offDirs;
   if (od) {
     const dk0 = dateKey(date);
     if (od[dk0] === 'stay' && offDays[dk0]) return 'stay';
+    if (offDays[dk0] && (od[dk0] === 'prev' || od[dk0] === 'next')) return od[dk0];
     for (const x of restRunKeys(date)) if (offDays[x] && (od[x] === 'prev' || od[x] === 'next')) return od[x];
   }
   return restRunDir(date);
@@ -146,6 +153,7 @@ function nextWorkday(date) {
 function isDisplacedRecurringOrigin(t, dk) {
   if (!t) return false;
   if (t.offDirs && t.offDirs[dk] === 'stay' && offDays[dk]) return false; // 휴무일 지정 시 '그대로' 고른 원본
+  if (isHolidayStay(dk)) return false;                                     // 공휴일 '그대로' 지정
   if (t.repeat === 'monthly' || t.repeat === 'monthlyNth') return isRestDay(parseDk(dk));
   if (t.repeat === 'weekly') return isHolidayShift(parseDk(dk)); // 주간 원본이 공휴일/휴무일이면 다음 영업일로
   return false;
@@ -749,8 +757,8 @@ function getRepeatTasksForDate(date, dayIdx) {
       // 매월/매월N째/첫·말영업일: 날짜 기준 → 휴일이면 지정 방향 영업일로 밀어 표시
       if (!SHIFT_REPEAT_TYPES.includes(t.repeat)) return;
       if (dateIsRest) {
-        // 휴일엔 표시 안 함(영업일로 밀려나감) — 단, 휴무일 지정 시 이 일정을 '그대로'로 고른 경우는 그날 표시
-        if (dk > oDk && offDays[dk] && taskRunDir(t, date)==='stay' && date <= limitDate && (!rEnd || dk <= rEnd) && repeatNaturalOccurs(t, originDate, date))
+        // 휴일엔 표시 안 함(영업일로 밀려나감) — 단, '그대로'로 고른 경우(휴무일 할 일별/공휴일 배지)는 그날 표시
+        if (dk > oDk && taskRunDir(t, date)==='stay' && date <= limitDate && (!rEnd || dk <= rEnd) && repeatNaturalOccurs(t, originDate, date))
           out.push({task:t, originDk:oDk, instanceDk:dk});
         return;
       }
@@ -995,8 +1003,23 @@ function collectOffDayItems(dk) {
       items.push({ task: t, repeat: true }); seen.add(t.id);
     }
   });
+  // 공휴일처럼 이미 쉬는 날이면 그날 반복 일정은 다른 영업일로 밀려 있으므로, '원래 이 날'인 회차를 직접 찾는다
+  const date = parseDk(dk);
+  Object.entries(tasks).forEach(([oDk, list]) => {
+    if (!Array.isArray(list) || oDk > dk) return;
+    list.forEach(t => {
+      if (!t || seen.has(t.id) || !OFFDAY_ASK_REPEAT_TYPES.includes(t.repeat)) return;
+      if (t.repeatEnd && dk > t.repeatEnd) return;
+      const lim = parseDk(oDk); lim.setFullYear(lim.getFullYear() + 1);
+      if (date > lim) return;
+      if (oDk !== dk && !repeatNaturalOccurs(t, parseDk(oDk), date)) return;
+      if (oDk === dk && !isRestDay(date)) return;   // 영업일 원본은 위(tasks[dk])에서 처리
+      if (isRepeatChecked(t, dk)) return;
+      items.push({ task: t, repeat: true }); seen.add(t.id);
+    });
+  });
   let reps = [];
-  try { reps = getRepeatTasksForDate(parseDk(dk), dateToDayIdx(dk)); } catch (e) {}
+  try { reps = getRepeatTasksForDate(date, dateToDayIdx(dk)); } catch (e) {}
   reps.forEach(e => {
     const t = e.task;
     if (!t || seen.has(t.id) || !OFFDAY_ASK_REPEAT_TYPES.includes(t.repeat) || isRepeatChecked(t, e.instanceDk)) return;
@@ -1010,12 +1033,21 @@ function toggleOffDay(dk) {
     // 해제 — 이 휴무일로 옮겨졌던 할 일 원복 + 반복 일정의 할 일별 방향 삭제
     const prevVal = offDays[dk];
     const snap = JSON.stringify(tasks);
+    const prevHdir = holidayDirs[dk];
     delete offDays[dk];
     const restored = restoreMovedFrom(dk);
     clearOffDirs(dk);
+    // 공휴일 위에 지정했던 휴무일을 해제하면 → 반복 일정도 공휴일 당일로 되돌림('그대로')
+    const onHoliday = isHoliday(dk);
+    if (onHoliday) { holidayDirs[dk] = 'stay'; saveHolidayDirs(); }
     saveOffDays(); saveTasks(); render();
-    showUndoToast(restored ? `🏖 휴무일 해제 — ${restored}개를 원래 자리로 돌려놨어요` : '🏖 휴무일 해제했어요',
-      () => { offDays[dk] = prevVal; tasks = JSON.parse(snap); saveOffDays(); saveTasks(); render(); });
+    let msg = restored ? `🏖 휴무일 해제 — ${restored}개를 원래 자리로 돌려놨어요` : '🏖 휴무일 해제했어요';
+    if (onHoliday) msg += ' (반복 일정도 이 날에 표시)';
+    showUndoToast(msg, () => {
+      offDays[dk] = prevVal; tasks = JSON.parse(snap);
+      if (onHoliday) { if (prevHdir === undefined) delete holidayDirs[dk]; else holidayDirs[dk] = prevHdir; saveHolidayDirs(); }
+      saveOffDays(); saveTasks(); render();
+    });
     return;
   }
   const items = collectOffDayItems(dk);
@@ -1054,7 +1086,9 @@ function askOffDayTaskDirections(dk, items, cb) {
   const pd = parseDk(prevDk), nd = parseDk(nextDk);
   const pLabel = `${pd.getMonth()+1}/${pd.getDate()}(${DAY_NAMES[dateToDayIdx(prevDk)]})`;
   const nLabel = `${nd.getMonth()+1}/${nd.getDate()}(${DAY_NAMES[dateToDayIdx(nextDk)]})`;
-  const dirs = items.map(() => 'next');
+  // 기본 선택: 공휴일이면 그 공휴일의 현재 방향(기본 이전), 평일이면 다음 영업일
+  const defDir = isHoliday(dk) ? holidayDirOf(dk) : 'next';
+  const dirs = items.map(() => defDir);
   const ov = el('div', 'modal-overlay');
   const box = el('div', 'modal-box'); box.style.cssText = 'max-width:380px;max-height:85vh;display:flex;flex-direction:column';
   box.appendChild(el('div', 'modal-title', { textContent: '🏖 휴무일 지정' }));
@@ -1101,9 +1135,9 @@ function askOffDayTaskDirections(dk, items, cb) {
 function setHolidayDir(dk, dir) {
   if (READ_ONLY) return;
   const prev = holidayDirs[dk];
-  if (dir === 'next') holidayDirs[dk] = 'next'; else delete holidayDirs[dk]; // prev=기본(엔트리 없음)
+  if (dir === 'next' || dir === 'stay') holidayDirs[dk] = dir; else delete holidayDirs[dk]; // prev=기본(엔트리 없음)
   saveHolidayDirs(); render();
-  showUndoToast(`🎌 이 공휴일의 반복 일정을 ${dir === 'prev' ? '이전' : '다음'} 영업일로 설정했어요`,
+  showUndoToast(dir === 'stay' ? '🎌 이 공휴일의 반복 일정을 그날 그대로 두도록 설정했어요' : `🎌 이 공휴일의 반복 일정을 ${dir === 'prev' ? '이전' : '다음'} 영업일로 설정했어요`,
     () => { if (prev === undefined) delete holidayDirs[dk]; else holidayDirs[dk] = prev; saveHolidayDirs(); render(); });
 }
 // 공휴일 배지 클릭 → 전/후 영업일 선택 팝업
@@ -1111,11 +1145,11 @@ function askHolidayDirection(dk) {
   if (READ_ONLY) return;
   const prevDk = prevWorkdayBefore(dk), nextDk = nextWorkdayAfter(dk);
   const pd = parseDk(prevDk), nd = parseDk(nextDk);
-  const cur = offDayDir(dk); // 'prev' | 'next'
+  const cur = holidayDirOf(dk); // 'prev' | 'next' | 'stay'
   const ov = el('div', 'modal-overlay');
   const box = el('div', 'modal-box'); box.style.maxWidth = '340px';
   box.appendChild(el('div', 'modal-title', { textContent: '🎌 공휴일 반복 일정 이동' }));
-  box.appendChild(el('div', '', { textContent: `${HOLIDAYS[dk] || '공휴일'} — 이 날에 겹치는 반복 일정을 어느 영업일로 옮길까요?`, style: 'font-size:13px;color:var(--text2);margin-bottom:12px;line-height:1.5' }));
+  box.appendChild(el('div', '', { textContent: `${HOLIDAYS[dk] || '공휴일'} — 이 날에 겹치는 반복 일정을 어디에 둘까요?`, style: 'font-size:13px;color:var(--text2);margin-bottom:12px;line-height:1.5' }));
   const mk = (label, sub, fn, active) => {
     const b = el('button', active ? 'btn-primary' : 'btn-secondary', { type: 'button' });
     b.style.cssText = 'width:100%;margin-bottom:8px;text-align:left;padding:10px 12px';
@@ -1126,6 +1160,7 @@ function askHolidayDirection(dk) {
   };
   box.appendChild(mk('⬅ 전 영업일로', `${pd.getMonth()+1}/${pd.getDate()}(${DAY_NAMES[dateToDayIdx(prevDk)]}) · 기본`, () => setHolidayDir(dk, 'prev'), cur === 'prev'));
   box.appendChild(mk('➡ 다음 영업일로', `${nd.getMonth()+1}/${nd.getDate()}(${DAY_NAMES[dateToDayIdx(nextDk)]})`, () => setHolidayDir(dk, 'next'), cur === 'next'));
+  box.appendChild(mk('📌 그대로 두기', '이동하지 않고 공휴일 당일에 표시', () => setHolidayDir(dk, 'stay'), cur === 'stay'));
   const c = el('button', 'btn-secondary', { type: 'button', textContent: '취소' });
   c.style.cssText = 'width:100%;margin-top:4px';
   c.onclick = () => ov.remove();
@@ -2847,7 +2882,8 @@ function buildDayCol(date,dayIdx){
   hdr.appendChild(nw);
   hdr.appendChild(el('div','day-month',{textContent:`${date.getMonth()+1}월`}));
   if(holiday){
-    const _dirTag = (HOLIDAYS[dk] && !offDays[dk] && offDayDir(dk)==='next') ? ' ➡다음' : '';
+    const _hd = (HOLIDAYS[dk] && !offDays[dk]) ? holidayDirOf(dk) : null;
+    const _dirTag = _hd==='next' ? ' ➡다음' : _hd==='stay' ? ' 📌유지' : '';
     const hl=el('div','holiday-label',{textContent:(HOLIDAYS[dk]?'🎌 ':'🏖 ')+holiday+_dirTag});
     if(!READ_ONLY && HOLIDAYS[dk]){   // 공휴일이면 클릭해서 전/후 영업일 방향 선택
       hl.classList.add('clickable');
