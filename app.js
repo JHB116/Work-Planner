@@ -1109,7 +1109,7 @@ function currentHolidayDir(dk, it) {
 function openHolidayTaskDirections(dk) {
   if (READ_ONLY) return;
   const items = collectHolidayItems(dk);
-  if (!items.length) { askHolidayDirection(dk); return; }   // 할 일이 없으면 이 공휴일의 기본 방향만 설정
+  if (!items.length) { showUndoToast('🎌 이 날 옮길 할 일이 없어요 (완료한 할 일·매일/평일 반복은 제외)'); return; }
   askOffDayTaskDirections(dk, items, (dirs) => {
     if (!dirs) return;
     const snap = JSON.stringify(tasks);
@@ -1197,43 +1197,6 @@ function askOffDayTaskDirections(dk, items, cb, opts) {
   ov.onclick = e => { if (e.target === ov) { ov.remove(); cb(null); } };
 }
 
-// 공휴일 반복 이동 방향 설정 (holidayDirs) — 'prev'(기본)면 이전 영업일, 'next'면 다음 영업일
-function setHolidayDir(dk, dir) {
-  if (READ_ONLY) return;
-  const prev = holidayDirs[dk];
-  if (dir === 'next' || dir === 'stay') holidayDirs[dk] = dir; else delete holidayDirs[dk]; // prev=기본(엔트리 없음)
-  saveHolidayDirs(); render();
-  showUndoToast(dir === 'stay' ? '🎌 이 공휴일의 반복 일정을 그날 그대로 두도록 설정했어요' : `🎌 이 공휴일의 반복 일정을 ${dir === 'prev' ? '이전' : '다음'} 영업일로 설정했어요`,
-    () => { if (prev === undefined) delete holidayDirs[dk]; else holidayDirs[dk] = prev; saveHolidayDirs(); render(); });
-}
-// 공휴일 배지 클릭 → 전/후 영업일 선택 팝업
-function askHolidayDirection(dk) {
-  if (READ_ONLY) return;
-  const prevDk = prevWorkdayBefore(dk), nextDk = nextWorkdayAfter(dk);
-  const pd = parseDk(prevDk), nd = parseDk(nextDk);
-  const cur = holidayDirOf(dk); // 'prev' | 'next' | 'stay'
-  const ov = el('div', 'modal-overlay');
-  const box = el('div', 'modal-box'); box.style.maxWidth = '340px';
-  box.appendChild(el('div', 'modal-title', { textContent: '🎌 공휴일 반복 일정 이동' }));
-  box.appendChild(el('div', '', { textContent: `${HOLIDAYS[dk] || '공휴일'} — 이 날에 겹치는 반복 일정을 어디에 둘까요?`, style: 'font-size:13px;color:var(--text2);margin-bottom:12px;line-height:1.5' }));
-  const mk = (label, sub, fn, active) => {
-    const b = el('button', active ? 'btn-primary' : 'btn-secondary', { type: 'button' });
-    b.style.cssText = 'width:100%;margin-bottom:8px;text-align:left;padding:10px 12px';
-    b.appendChild(el('div', '', { textContent: label + (active ? ' ✓' : ''), style: 'font-weight:600' }));
-    b.appendChild(el('div', '', { textContent: sub, style: 'font-size:11px;opacity:.8;margin-top:2px' }));
-    b.onclick = () => { ov.remove(); fn(); };
-    return b;
-  };
-  box.appendChild(mk('⬅ 전 영업일로', `${pd.getMonth()+1}/${pd.getDate()}(${DAY_NAMES[dateToDayIdx(prevDk)]}) · 기본`, () => setHolidayDir(dk, 'prev'), cur === 'prev'));
-  box.appendChild(mk('➡ 다음 영업일로', `${nd.getMonth()+1}/${nd.getDate()}(${DAY_NAMES[dateToDayIdx(nextDk)]})`, () => setHolidayDir(dk, 'next'), cur === 'next'));
-  box.appendChild(mk('📌 그대로 두기', '이동하지 않고 공휴일 당일에 표시', () => setHolidayDir(dk, 'stay'), cur === 'stay'));
-  const c = el('button', 'btn-secondary', { type: 'button', textContent: '취소' });
-  c.style.cssText = 'width:100%;margin-top:4px';
-  c.onclick = () => ov.remove();
-  box.appendChild(c);
-  ov.appendChild(box); document.body.appendChild(ov);
-  ov.onclick = e => { if (e.target === ov) ov.remove(); };
-}
 
 // ── Undo toast ──
 let undoAction=null, undoTimer=null;
