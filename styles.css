@@ -1723,3 +1723,6 @@
         transition-duration:.001ms !important; scroll-behavior:auto !important;
       }
     }
+    .day-log-edit { font-size:12px; }
+    .day-log-edit:hover { color:var(--primary) !important; }
+    @media (hover: none) { .day-log-del { opacity:.6; } }
